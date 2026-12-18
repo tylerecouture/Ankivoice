@@ -222,7 +222,7 @@ const silence = () => JSON.stringify({ success: false, value: "No speech input" 
     ok("a too-long answer does not reveal", state.showAnswer === 0);
     ok("the readout is forced visible even with Voice test off", bar.style.display === "block");
     ok("it says the phrase was too long", bar.textContent.indexOf("too long for an answer") >= 0);
-    ok("it quotes what was heard", bar.textContent.indexOf("the half blood prince") >= 0);
+    ok("it quotes what was heard, verbatim", bar.textContent.indexOf("the Half Blood Prince") >= 0);
     ok("it names the limit", bar.textContent.indexOf("max 3") >= 0);
     ok("and it keeps listening", state.micStarts > before);
   }
@@ -292,6 +292,61 @@ const silence = () => JSON.stringify({ success: false, value: "No speech input" 
     await wait(200);
     ok("closing the panel does not re-read the card", state.spoken.length === spokenBefore);
     ok("closing the panel reopens the mic", state.micStarts >= 2);
+  }
+
+  // ---------- punctuation that carries meaning (v39) ----------
+  {
+    // "dot dot dot" written by the recognizer as "..." used to normalize to
+    // nothing and be thrown away; now it counts as an answer attempt
+    const { win, state } = await boot("<div>Morse for S?</div>", { cfg: { detectAnswer: true } });
+    win.ankiSttResult(heard("..."));
+    await wait(80);
+    ok("an all-dots answer is no longer ignored", state.showAnswer === 1);
+    ok("it is stored as Morse words", JSON.parse(win.localStorage.getItem("av_attempt"))[0] === "dot dot dot");
+  }
+  {
+    const { state } = await boot('<div>Morse for SK?</div><hr id="answer"><div>...-.-</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Morse for SK?"]),
+                 av_attempt: JSON.stringify(["dot dot dot dash dot dash"]), av_adone: "1" },
+    });
+    await wait(400);
+    ok("a spoken Morse answer matches the card's dots and dashes", state.spoken.indexOf("Correct.") >= 0);
+  }
+  {
+    const { state } = await boot('<div>Morse for S?</div><hr id="answer"><div>....</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Morse for S?"]),
+                 av_attempt: JSON.stringify(["dot dot dot"]), av_adone: "1" },
+    });
+    await wait(400);
+    ok("S is not accepted for H", state.spoken.indexOf("Correct.") < 0);
+  }
+  {
+    // the answer side shows what the recognizer WROTE, not the normalized form
+    const { state, doc } = await boot('<div>Q?</div><hr id="answer"><div>0.95</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Q?"]), av_attempt: JSON.stringify(["0.946"]),
+                 av_attempt_raw: JSON.stringify([".946"]), av_adone: "1" },
+    });
+    await wait(400);
+    ok("'you said' keeps the decimal point as heard", doc.getElementById("av-heard").textContent === "you said: .946");
+    ok("and a different number is still wrong", state.spoken.indexOf("Correct.") < 0);
+  }
+  {
+    // the decimal round-trip through the question side: heard ".946", card says 0.946
+    const q = await boot("<div>Q?</div>", { cfg: { detectAnswer: true } });
+    q.win.ankiSttResult(heard(".946"));
+    await wait(80);
+    const stored = q.win.localStorage.getItem("av_attempt");
+    const raw = q.win.localStorage.getItem("av_attempt_raw");
+    const a = await boot('<div>Q?</div><hr id="answer"><div>0.946</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Q?"]), av_attempt: stored, av_attempt_raw: raw, av_adone: "1" },
+    });
+    await wait(400);
+    ok(".946 said, 0.946 on the card: Correct", a.state.spoken.indexOf("Correct.") >= 0);
+    ok("...and the readout shows .946", a.doc.getElementById("av-heard").textContent === "you said: .946");
   }
 
   // ---------- remembering an accepted answer (off unless asked for) ----------

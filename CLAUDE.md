@@ -51,7 +51,11 @@ One IIFE in `_ankivoice.js`, roughly in this order:
   `subtractLines` (answer = card lines minus question lines); `hrLines` fallback.
 - **Normalization**: `normalize` (lowercase, NFKD, drop combining marks, strip
   punctuation via `AV_PUNCT`) — accent-folding but script-preserving. Everything
-  that compares heard speech to text goes through it.
+  that compares heard speech to text goes through it. It keeps the punctuation
+  that carries meaning: decimal points stay in numbers (`canonNum`, `AV_DOT`,
+  `spokenDecimals`), and an all-dot/dash string becomes "dot"/"dash" words
+  (`morseWords`), which `answerMatches` then compares by exact sequence. It must
+  stay idempotent. Display uses the raw text (`av_attempt_raw`), never this.
 - **Interval → speech**: `expandIvl` (+ `unwrapValue`, `AV_UNITS`).
 - **Vocab matching**: `said(heard, key)` — `heard` is the recognizer's *array of
   hypotheses* (a bare string is also accepted). A command fires if any single

@@ -48,14 +48,23 @@ eval(grabVar("AV_BLOCK"));
 eval(grabVar("AV_UNITS"));
 eval(grabVar("AV_PUNCT"));
 eval(grabVar("AV_STOPWORDS"));
+eval(grabVar("AV_DOT"));
+eval(grabVar("AV_MORSE_ONLY"));
+eval(grabVar("AV_DIGIT_WORDS"));
 eval(grab("textWithBreaks"));
 eval(grab("extractLines"));
 eval(grab("speechJoin"));
 eval(grab("subtractLines"));
+eval(grab("morseWords"));
+eval(grab("canonNum"));
+eval(grab("digitsOf"));
+eval(grab("spokenDecimals"));
 eval(grab("normalize"));
 eval(grab("spellKey"));
 eval(grab("contentWords"));
 eval(grab("hasAll"));
+eval(grab("isMorse"));
+eval(grab("morseSeq"));
 eval(grab("answerMatches"));
 eval(grab("anyAnswerMatches"));
 eval(grab("answerAttempts"));
@@ -175,6 +184,64 @@ eq("two of three content words clears 60%",
   ok("...but 10 lets it through, as the setting promises", answerMatches("guinea", flag, 10) === true);
 })();
 
+// ---------------- punctuation that carries meaning (v39) ----------------
+// Reported: ".946" said as "point nine four six" lost its point, and Morse said
+// as "dot dot dot" was ignored entirely. normalize() used to strip every "." and
+// "-" as noise.
+eq("a decimal keeps its point", normalize(".946"), "0.946");
+eq("...and a leading zero is the same number", normalize("0.946"), "0.946");
+eq("...and trailing zeros too", normalize("0.9460"), "0.946");
+eq("a spoken decimal becomes a number", normalize("point nine four six"), "0.946");
+eq("...with a whole part", normalize("three point one four"), "3.14");
+eq("...or digits the recognizer already wrote", normalize("point 946"), "0.946");
+eq("a thousands comma is part of the number", normalize("1,000,000"), "1000000");
+eq("a European decimal comma is not a thousands comma", normalize("0,946"), "0 946");
+eq("more than one dot is not a decimal", normalize("192.168.0.1"), "192.168.0.1");
+eq("a full stop after a number is still stripped", normalize("It was 1914."), "it was 1914");
+eq("'point' without digits is just a word", normalize("the point"), "the point");
+eq("Morse is spelled out, not stripped", normalize("...-.-"), "dot dot dot dash dot dash");
+eq("...spaced or not", normalize(". . . - . -"), "dot dot dot dash dot dash");
+eq("...in typographic dots and dashes", normalize("\u00b7 \u00b7 \u00b7 \u2212 \u00b7 \u2212"),
+   "dot dot dot dash dot dash");
+eq("...including the recognizer's ellipsis character", normalize("\u2026"), "dot dot dot");
+eq("an ellipsis inside a sentence is still punctuation", normalize("wait..."), "wait");
+eq("a dash between words is still punctuation", normalize("1914-1918"), "1914 1918");
+
+// Stored attempts are normalized again on the answer side, so normalize must be
+// idempotent - otherwise a stored "0.946" or "dot dot dot" would change meaning.
+[".946", "point nine four six", "...-.-", "3.14", "1,000", "billy elliott", "it's Bamako"].forEach((t) =>
+  eq("normalize is idempotent for " + JSON.stringify(t), normalize(normalize(t)), normalize(t)));
+
+[
+  [".946", ".946"], ["0.946", ".946"], [".946", "0.946"],
+  ["point nine four six", ".946"], ["point nine four six", "0.946"], ["three point one four", "3.14"],
+  ["...", "..."], ["dot dot dot dash dot dash", "...-.-"], [". . . - . -", "...-.-"],
+  ["dit dit dit dah dit dah", "...-.-"], ["it's dot dot dot dash dot dash", "...-.-"],
+].forEach(([said, card]) =>
+  ok("accepted: " + JSON.stringify(said) + " for " + JSON.stringify(card), answerMatches(said, [card], 60) === true));
+
+// Morse is ALL order and count. A word bag would call S ("...") and H ("....")
+// the same, so a Morse answer needs the exact sequence, with no partial credit.
+[
+  ["dot dot dot", "...."], ["dot dot dot dot", "..."], ["dot dot dot dash", "...-.-"],
+  ["dash dot dash", "...-.-"], ["0.95", "0.946"], ["point nine four", ".946"],
+  // .946 and 946 are different numbers; this used to match only by accident
+  ["946", ".946"],
+].forEach(([said, card]) =>
+  ok("rejected: " + JSON.stringify(said) + " for " + JSON.stringify(card), answerMatches(said, [card], 60) === false));
+ok("partial credit never applies to Morse, even at 10%", answerMatches("dot dot dot", ["...-.-"], 10) === false);
+
+(() => {
+  // the word limit counts a run of Morse as ONE answer: SOS is nine "words"
+  const sos = answerAttempts(["... --- ..."], 3);
+  eq("SOS passes a 3-word limit", sos.attempts, ["dot dot dot dash dash dash dot dot dot"]);
+  // and what was heard is kept verbatim for display, beside the normalized form
+  const dec = answerAttempts([".946"], 8);
+  eq("matching uses the normalized form", dec.attempts, ["0.946"]);
+  eq("display keeps what the recognizer wrote", dec.heard, [".946"]);
+  eq("an all-symbol hypothesis is no longer dropped", answerAttempts(["..."], 8).attempts, ["dot dot dot"]);
+})();
+
 // ---------------- spelling variants of the same spoken word (v38) ----------------
 // The recognizer has to pick one spelling; the card may use another. Reported
 // case: "billy elliott" was rejected for "Billy Elliot".
@@ -231,7 +298,7 @@ eq("spellKey leaves short words alone", [spellKey("four"), spellKey("acre"), spe
   const tight = answerAttempts(heard, 3);
   eq("a 4-word answer fails a limit of 3", tight.attempts, []);
   eq("...and is reported as too long", tight.tooLongWords, 4);
-  eq("...with the text, so the UI can show it", tight.tooLongText, "the half blood prince");
+  eq("...quoting what was heard, verbatim", tight.tooLongText, "the Half Blood Prince");
 
   const roomy = answerAttempts(heard, 8);
   eq("the same answer passes the v31 default of 8", roomy.attempts, ["the half blood prince"]);
