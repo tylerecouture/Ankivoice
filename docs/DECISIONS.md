@@ -172,6 +172,25 @@ verified by reading the AnkiDroid source (branch `v2.24.0`).
   `av_attempt` for matching; v31 also renders it (`you said: ...`) on arrival.
   That readout is forced visible even with Voice test off, because it exists to
   explain a message the user is hearing regardless.
+- **Not all punctuation is noise.** `normalize()` used to strip every symbol
+  before comparing, which destroyed two kinds of answer. A decimal point split
+  one number into two words ("0.946" -> "0", "946"); and text made only of dots
+  and dashes (Morse) became an empty string, so a spoken "dot dot dot" that the
+  recognizer wrote as "..." was discarded before matching, and a Morse answer on
+  the card was invisible. Now: a point between digits is kept (parked as the
+  private-use `AV_DOT` while the rest is stripped) and the number canonicalised,
+  "point" + digit words becomes a decimal, and an all-dot/dash string is spelled
+  out as "dot"/"dash" words. `normalize` must stay **idempotent**, because stored
+  attempts are normalized again on the answer side; the tests check this.
+- **Morse cannot go through the word bag.** The matcher treats an answer as a
+  set of content words, which ignores order and repetition: exactly what Morse
+  is made of ("..." is S, "...." is H). An answer line that is entirely
+  dots/dashes is matched by exact sequence instead (`isMorse`/`morseSeq`), with
+  no partial credit at any setting.
+- **Show what was heard, match what was normalized.** The "you said" readout and
+  the remember button used to show the normalized form, so the plugin's own
+  stripping looked like the recognizer's mistake. Attempts now carry the raw
+  text (`av_attempt_raw`) for display only.
 - **Forgive spellings, never edit distance.** The recognizer must commit to one
   spelling of what it heard (American for en-US, arbitrary for names), so a right
   answer can arrive spelled differently from the card ("billy elliott" for "Billy

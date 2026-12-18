@@ -2,7 +2,31 @@
 
 Versions are tracked in the header of `_ankivoice.js` and mirrored here.
 
-Current: **v38**
+Current: **v39**
+
+## v39
+
+**Decimal points and Morse code are no longer thrown away.** Reported: an answer
+of ".946" said as "point nine four six" lost its point, and Morse said as "dot
+dot dot" was ignored entirely. Both came from the plugin, not the speech
+recognizer: before comparing, it stripped *every* "." and "-" as punctuation.
+
+- **Decimals.** "0.946" used to become the two words "0" and "946", so it only
+  half-matched ".946". A point between digits now stays part of its number, and
+  ".946", "0.946" and a spoken "point nine four six" all match one another.
+  Thousands commas count too ("1,000" = "1000"). One consequence: "946" no longer
+  matches ".946". They are different numbers, and that match only ever happened
+  by accident.
+- **Morse.** Text made only of dots and dashes used to come out as *nothing*. If
+  the recognizer wrote "dot dot dot" as "...", what you said was discarded before
+  any matching happened; on the card, the Morse was equally invisible. Dots and
+  dashes are now spelled out as words ("...-.-" becomes "dot dot dot dash dot
+  dash"), and a Morse answer must match **exactly**. Order and count are the
+  whole answer in Morse, so the usual partial-credit rules would have accepted S
+  ("...") for H ("....").
+- **"You said" shows what was actually heard**, punctuation included. It used to
+  show the plugin's cleaned-up version, which hid the very point you were trying
+  to check.
 
 ## v38
 

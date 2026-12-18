@@ -17,6 +17,9 @@ function grab(n){const s=src.indexOf("function "+n+"(");const o=src.indexOf("{",
 for(;i<src.length;i++){if(src[i]==="{")d++;else if(src[i]==="}"&&--d===0){i++;break;}}return src.slice(s,i);}
 function grabVar(n){return src.match(new RegExp("var "+n+" = [\\s\\S]*?;\\n"))[0];}
 eval(grabVar("AV_PUNCT")); eval(grabVar("AV_STOPWORDS"));
+eval(grabVar("AV_DOT")); eval(grabVar("AV_MORSE_ONLY")); eval(grabVar("AV_DIGIT_WORDS"));
+eval(grab("morseWords")); eval(grab("canonNum")); eval(grab("digitsOf")); eval(grab("spokenDecimals"));
+eval(grab("isMorse")); eval(grab("morseSeq"));
 eval(grab("normalize")); eval(grab("spellKey")); eval(grab("contentWords")); eval(grab("hasAll")); eval(grab("answerMatches"));
 
 const yn = (b) => (b ? "yes" : "no");
