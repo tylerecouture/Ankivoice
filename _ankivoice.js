@@ -3,11 +3,15 @@
    FILE: _ankivoice.js  -- filename is STABLE; never rename it. To update, replace
    THIS FILE'S CONTENTS in collection.media (desktop) and sync. Versions below.
 
-   VERSION: 39
+   VERSION: 40
 
    SETTINGS: see the CFG block below.
 
    CHANGELOG:
+     v40 - text the card hides (CSS display:none or visibility:hidden, the
+           hidden attribute, a template script) is no longer read aloud -
+           front/reverse templates had both sides read. Reading waits for
+           the page to finish loading, so a template's own script runs first.
      v39 - decimal points and Morse code are no longer stripped as punctuation:
            ".946", "0.946" and "point nine four six" all match, and dots and
            dashes are read as "dot"/"dash" and must match exactly. "You said"
@@ -148,7 +152,7 @@
   // Must match the VERSION in the header comment above; a test asserts they agree.
   // The point is to be able to tell, on the phone, which script is actually
   // running - media-name collisions make that genuinely ambiguous otherwise.
-  var AV_VERSION = 39;
+  var AV_VERSION = 40;
 
   // ---------------- settings ----------------
   var CFG = {
@@ -328,22 +332,44 @@
     H1:1, H2:1, H3:1, H4:1, H5:1, H6:1, BLOCKQUOTE:1, PRE:1, HR:1,
     SECTION:1, ARTICLE:1, HEADER:1, FOOTER:1, DD:1, DT:1, FIGURE:1, FIGCAPTION:1
   };
+  // Whether an element is on screen. Templates often keep both sides' - or both
+  // directions' - text in the page and hide what doesn't apply: with CSS
+  // (".card2 .front-only { display: none }"), the hidden attribute, or a script.
+  // Before v40 nothing checked, so the hidden text was read aloud too, which can
+  // give the answer away on the front. Returns 0 if shown; 1 if its own text is
+  // invisible (visibility:hidden, which a child can override, so look inside);
+  // 2 if it is not rendered at all, so nothing inside it is read.
+  function shownState(el) {
+    try {
+      var cs = window.getComputedStyle(el);
+      if (cs.display === "none") return 2;
+      // checkVisibility() (Chrome 105+) also catches what computed style misses,
+      // like the inside of a closed <details>. But it calls a display:contents
+      // element invisible (it has no box of its own) though its children show.
+      if (cs.display !== "contents" && typeof el.checkVisibility === "function" &&
+          !el.checkVisibility()) return 2;
+      if (cs.visibility === "hidden" || cs.visibility === "collapse") return 1;
+    } catch (e) {}
+    return 0;
+  }
   function textWithBreaks(root) {
     var out = "";
-    (function walk(node) {
+    (function walk(node, textHidden) {
       for (var i = 0; i < node.childNodes.length; i++) {
         var c = node.childNodes[i];
-        if (c.nodeType === 3) { out += c.nodeValue.replace(/[ \t\r\n\f\u00A0]+/g, " "); continue; }
+        if (c.nodeType === 3) { if (!textHidden) out += c.nodeValue.replace(/[ \t\r\n\f\u00A0]+/g, " "); continue; }
         if (c.nodeType !== 1) continue;
         var tag = c.tagName;
         if (tag === "SMALL" || tag === "SCRIPT" || tag === "STYLE" || tag === "VIDEO" || (c.id && c.id.indexOf("av-") === 0)) continue;
+        var vis = shownState(c);
+        if (vis === 2) continue;                     // not on screen: nothing inside is read
         if (tag === "BR") { out += "\n"; continue; }
         var block = AV_BLOCK[tag];
         if (block) out += "\n";
-        walk(c);
+        walk(c, vis === 1);
         if (block) out += "\n";
       }
-    })(root);
+    })(root, false);
     return out;
   }
   function extractLines(root) {
@@ -377,9 +403,24 @@
   function hrLines() {
     var hr = document.getElementById("answer");
     if (!hr) return [];
-    var tmp = document.createElement("div"), n = hr.nextSibling;
-    while (n) { tmp.appendChild(n.cloneNode(true)); n = n.nextSibling; }
-    return extractLines(tmp);
+    // Walk the real nodes after the rule, not copies of them: a detached copy has
+    // no computed style, so text the card hides would come back.
+    var after = { childNodes: [] }, n = hr.nextSibling;
+    while (n) { after.childNodes.push(n); n = n.nextSibling; }
+    return extractLines(after);
+  }
+  // A template that shows or hides text with a script may do it when the page
+  // finishes loading, so let that happen before deciding what is on screen.
+  // Capped, so a slow image can't hold up the reading. Even when the page already
+  // says "complete", wait one more turn of the event loop: readyState can turn
+  // "complete" a moment before the load handlers have run (jsdom does exactly
+  // that), and reading in that gap reads what the template is about to hide.
+  function pageLoaded(maxMs) {
+    return new Promise(function (resolve) {
+      if (document.readyState === "complete") { setTimeout(resolve, 0); return; }
+      var t = setTimeout(resolve, maxMs);
+      window.addEventListener("load", function () { clearTimeout(t); resolve(); });
+    });
   }
 
   // Punctuation only: ASCII symbols plus the common Unicode punctuation blocks.
@@ -1019,6 +1060,10 @@
         } catch (e) {}
         if (!resume) S("Reading\u2026 \u2014 tap to turn off");
         if (CFG.voiceTest) showHeard("Voice test on \u2014 say a word to see what's heard");
+
+        // Let a template's own show/hide script finish before reading what is shown.
+        await pageLoaded(1500);
+        if (dead()) return;
 
         var thinkMs;
         if (!onAnswer) {

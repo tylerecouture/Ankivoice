@@ -51,6 +51,7 @@ eval(grabVar("AV_STOPWORDS"));
 eval(grabVar("AV_DOT"));
 eval(grabVar("AV_MORSE_ONLY"));
 eval(grabVar("AV_DIGIT_WORDS"));
+eval(grab("shownState"));
 eval(grab("textWithBreaks"));
 eval(grab("extractLines"));
 eval(grab("speechJoin"));
@@ -109,6 +110,38 @@ eq("existing punctuation kept", speechJoin(extractLines(E("div", [T("apples,"), 
 eq("table cells pause",
    speechJoin(extractLines(E("table", [E("tr", [E("td", [T("Paris")]), E("td", [T("France")])])]))),
    "Paris. France.");
+
+// ---------------- only what is shown is read (v40) ----------------
+// The walker asks shownState() about every element. Stand in for the browser's
+// computed style with a per-node "cs" so the walking rules can be checked here.
+(() => {
+  const saved = global.window;
+  global.window = { getComputedStyle: (el) => el.cs || { display: "block", visibility: "visible" } };
+  try {
+    const H = (tag, kids, cs) => Object.assign(E(tag, kids), { cs });
+    eq("display:none hides the whole subtree",
+       extractLines(E("div", [E("div", [T("Shown")]), H("div", [E("div", [T("SECRET")])], { display: "none" })])),
+       ["Shown"]);
+    eq("visibility:hidden hides its own text but not a visible child",
+       extractLines(E("div", [H("div", [T("SECRET"), H("span", [T("Peek")], { display: "inline", visibility: "visible" })],
+                                 { display: "block", visibility: "hidden" })])),
+       ["Peek"]);
+    eq("visibility:collapse counts as hidden",
+       extractLines(E("div", [T("Shown"), H("div", [T("SECRET")], { display: "block", visibility: "collapse" })])),
+       ["Shown"]);
+    eq("a display:contents wrapper is not hidden by checkVisibility",
+       extractLines(E("div", [Object.assign(H("div", [T("Through")], { display: "contents", visibility: "visible" }),
+                                            { checkVisibility: () => false })])),
+       ["Through"]);
+    eq("checkVisibility() false hides an otherwise-styled element (closed <details>)",
+       extractLines(E("div", [T("Shown"), Object.assign(E("div", [T("SECRET")]), { checkVisibility: () => false })])),
+       ["Shown"]);
+  } finally {
+    if (saved === undefined) delete global.window; else global.window = saved;
+  }
+  // and with no browser at all (as in the rest of this file), everything counts as shown
+  eq("no computed style available: everything is read", extractLines(E("div", [T("A"), E("br"), T("B")])), ["A", "B"]);
+})();
 
 // <small> and our own av-* UI are excluded from spoken text
 eq("small + av-* excluded",

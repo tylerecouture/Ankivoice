@@ -2,7 +2,32 @@
 
 Versions are tracked in the header of `_ankivoice.js` and mirrored here.
 
-Current: **v39**
+Current: **v40**
+
+## v40
+
+**Text the card hides is no longer read aloud.** Reported: decks whose templates
+show text depending on whether it is the front or the reverse had the *hidden*
+text read too. The plugin gathered a card's text by walking the whole page and
+never checked whether any of it was displayed, so everything a template hid -
+with CSS (`.card2 .front-only { display: none; }`), the `hidden` attribute,
+`visibility: hidden`, or a script - was read out, which on a front can give the
+answer away.
+
+- Only text that is actually shown is read. An element that is not rendered is
+  skipped with everything inside it; `visibility: hidden` text is skipped but a
+  child that turns itself visible again is still read. Where the WebView offers
+  `checkVisibility()`, it also catches text inside a collapsed `<details>`.
+- AnkiVoice waits for the page to finish loading before it reads, so a template
+  script that shows or hides text on load has run first.
+- Hidden text is no longer part of the answer for **Detect spoken answers**
+  either: saying the hidden text doesn't count as right.
+- The fallback that reads whatever follows the answer divider used to copy that
+  part of the page, and a copy has no styles, so hidden text came back there.
+  It now reads the page itself.
+
+Not covered: text hidden by other means (zero opacity, a transparent colour,
+moved off-screen), which the page still considers shown.
 
 ## v39
 

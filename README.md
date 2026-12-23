@@ -411,6 +411,16 @@ changed file to the phone. (Fetching the script from a raw GitHub URL is
 technically possible — the CORS headers allow it — and would enable
 auto-deploy-on-commit; it just wasn't needed.)
 
+**Does it read text that my card hides?**
+No, as of v40. Templates often keep both sides' (or both directions') text in the
+page and hide what doesn't apply — with CSS such as
+`.card2 .front-only { display: none; }`, the `hidden` attribute,
+`visibility: hidden`, or a script. AnkiVoice reads only what is actually shown,
+and it waits for the page to finish loading first, so a template script that hides
+text on load has done its work. Not covered: text made invisible by other tricks,
+such as zero opacity, a transparent colour or moving it off-screen — that text is
+still "shown" as far as the page is concerned, and is still read.
+
 **Why does the answer read "everything that wasn't on the question" instead of
 just the text after `<hr id="answer">`?**
 Note types disagree on layout. The standard one puts the answer after the
