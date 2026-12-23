@@ -2,7 +2,56 @@
 
 Versions are tracked in the header of `_ankivoice.js` and mirrored here.
 
-Current: **v38**
+Current: **v40**
+
+## v40
+
+**Text the card hides is no longer read aloud.** Reported: decks whose templates
+show text depending on whether it is the front or the reverse had the *hidden*
+text read too. The plugin gathered a card's text by walking the whole page and
+never checked whether any of it was displayed, so everything a template hid -
+with CSS (`.card2 .front-only { display: none; }`), the `hidden` attribute,
+`visibility: hidden`, or a script - was read out, which on a front can give the
+answer away.
+
+- Only text that is actually shown is read. An element that is not rendered is
+  skipped with everything inside it; `visibility: hidden` text is skipped but a
+  child that turns itself visible again is still read. Where the WebView offers
+  `checkVisibility()`, it also catches text inside a collapsed `<details>`.
+- AnkiVoice waits for the page to finish loading before it reads, so a template
+  script that shows or hides text on load has run first.
+- Hidden text is no longer part of the answer for **Detect spoken answers**
+  either: saying the hidden text doesn't count as right.
+- The fallback that reads whatever follows the answer divider used to copy that
+  part of the page, and a copy has no styles, so hidden text came back there.
+  It now reads the page itself.
+
+Not covered: text hidden by other means (zero opacity, a transparent colour,
+moved off-screen), which the page still considers shown.
+
+## v39
+
+**Decimal points and Morse code are no longer thrown away.** Reported: an answer
+of ".946" said as "point nine four six" lost its point, and Morse said as "dot
+dot dot" was ignored entirely. Both came from the plugin, not the speech
+recognizer: before comparing, it stripped *every* "." and "-" as punctuation.
+
+- **Decimals.** "0.946" used to become the two words "0" and "946", so it only
+  half-matched ".946". A point between digits now stays part of its number, and
+  ".946", "0.946" and a spoken "point nine four six" all match one another.
+  Thousands commas count too ("1,000" = "1000"). One consequence: "946" no longer
+  matches ".946". They are different numbers, and that match only ever happened
+  by accident.
+- **Morse.** Text made only of dots and dashes used to come out as *nothing*. If
+  the recognizer wrote "dot dot dot" as "...", what you said was discarded before
+  any matching happened; on the card, the Morse was equally invisible. Dots and
+  dashes are now spelled out as words ("...-.-" becomes "dot dot dot dash dot
+  dash"), and a Morse answer must match **exactly**. Order and count are the
+  whole answer in Morse, so the usual partial-credit rules would have accepted S
+  ("...") for H ("....").
+- **"You said" shows what was actually heard**, punctuation included. It used to
+  show the plugin's cleaned-up version, which hid the very point you were trying
+  to check.
 
 ## v38
 

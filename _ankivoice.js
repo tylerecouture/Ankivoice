@@ -3,11 +3,19 @@
    FILE: _ankivoice.js  -- filename is STABLE; never rename it. To update, replace
    THIS FILE'S CONTENTS in collection.media (desktop) and sync. Versions below.
 
-   VERSION: 38
+   VERSION: 40
 
    SETTINGS: see the CFG block below.
 
    CHANGELOG:
+     v40 - text the card hides (CSS display:none or visibility:hidden, the
+           hidden attribute, a template script) is no longer read aloud -
+           front/reverse templates had both sides read. Reading waits for
+           the page to finish loading, so a template's own script runs first.
+     v39 - decimal points and Morse code are no longer stripped as punctuation:
+           ".946", "0.946" and "point nine four six" all match, and dots and
+           dashes are read as "dot"/"dash" and must match exactly. "You said"
+           now shows what the recognizer actually wrote.
      v38 - spelling differences no longer make a right answer wrong: doubled
            letters (Elliott/Elliot) and British/American spellings
            (colour/color, theatre/theater) now match. One letter swapped for
@@ -144,7 +152,7 @@
   // Must match the VERSION in the header comment above; a test asserts they agree.
   // The point is to be able to tell, on the phone, which script is actually
   // running - media-name collisions make that genuinely ambiguous otherwise.
-  var AV_VERSION = 38;
+  var AV_VERSION = 40;
 
   // ---------------- settings ----------------
   var CFG = {
@@ -271,7 +279,7 @@
   // The unrecognised answer on this card, and whether it has been saved. Page-
   // level rather than per-flow so the on-screen button and the voice question
   // agree, and a resumed flow (after the settings panel) still knows about it.
-  var unmatched = "", kept = false;
+  var unmatched = "", unmatchedShown = "", kept = false;
 
   // ---------------- keep screen awake (only while active) ----------------
   var wakeLock = null, awake = false, keepVid = null;
@@ -324,22 +332,44 @@
     H1:1, H2:1, H3:1, H4:1, H5:1, H6:1, BLOCKQUOTE:1, PRE:1, HR:1,
     SECTION:1, ARTICLE:1, HEADER:1, FOOTER:1, DD:1, DT:1, FIGURE:1, FIGCAPTION:1
   };
+  // Whether an element is on screen. Templates often keep both sides' - or both
+  // directions' - text in the page and hide what doesn't apply: with CSS
+  // (".card2 .front-only { display: none }"), the hidden attribute, or a script.
+  // Before v40 nothing checked, so the hidden text was read aloud too, which can
+  // give the answer away on the front. Returns 0 if shown; 1 if its own text is
+  // invisible (visibility:hidden, which a child can override, so look inside);
+  // 2 if it is not rendered at all, so nothing inside it is read.
+  function shownState(el) {
+    try {
+      var cs = window.getComputedStyle(el);
+      if (cs.display === "none") return 2;
+      // checkVisibility() (Chrome 105+) also catches what computed style misses,
+      // like the inside of a closed <details>. But it calls a display:contents
+      // element invisible (it has no box of its own) though its children show.
+      if (cs.display !== "contents" && typeof el.checkVisibility === "function" &&
+          !el.checkVisibility()) return 2;
+      if (cs.visibility === "hidden" || cs.visibility === "collapse") return 1;
+    } catch (e) {}
+    return 0;
+  }
   function textWithBreaks(root) {
     var out = "";
-    (function walk(node) {
+    (function walk(node, textHidden) {
       for (var i = 0; i < node.childNodes.length; i++) {
         var c = node.childNodes[i];
-        if (c.nodeType === 3) { out += c.nodeValue.replace(/[ \t\r\n\f\u00A0]+/g, " "); continue; }
+        if (c.nodeType === 3) { if (!textHidden) out += c.nodeValue.replace(/[ \t\r\n\f\u00A0]+/g, " "); continue; }
         if (c.nodeType !== 1) continue;
         var tag = c.tagName;
         if (tag === "SMALL" || tag === "SCRIPT" || tag === "STYLE" || tag === "VIDEO" || (c.id && c.id.indexOf("av-") === 0)) continue;
+        var vis = shownState(c);
+        if (vis === 2) continue;                     // not on screen: nothing inside is read
         if (tag === "BR") { out += "\n"; continue; }
         var block = AV_BLOCK[tag];
         if (block) out += "\n";
-        walk(c);
+        walk(c, vis === 1);
         if (block) out += "\n";
       }
-    })(root);
+    })(root, false);
     return out;
   }
   function extractLines(root) {
@@ -373,19 +403,89 @@
   function hrLines() {
     var hr = document.getElementById("answer");
     if (!hr) return [];
-    var tmp = document.createElement("div"), n = hr.nextSibling;
-    while (n) { tmp.appendChild(n.cloneNode(true)); n = n.nextSibling; }
-    return extractLines(tmp);
+    // Walk the real nodes after the rule, not copies of them: a detached copy has
+    // no computed style, so text the card hides would come back.
+    var after = { childNodes: [] }, n = hr.nextSibling;
+    while (n) { after.childNodes.push(n); n = n.nextSibling; }
+    return extractLines(after);
+  }
+  // A template that shows or hides text with a script may do it when the page
+  // finishes loading, so let that happen before deciding what is on screen.
+  // Capped, so a slow image can't hold up the reading. Even when the page already
+  // says "complete", wait one more turn of the event loop: readyState can turn
+  // "complete" a moment before the load handlers have run (jsdom does exactly
+  // that), and reading in that gap reads what the template is about to hide.
+  function pageLoaded(maxMs) {
+    return new Promise(function (resolve) {
+      if (document.readyState === "complete") { setTimeout(resolve, 0); return; }
+      var t = setTimeout(resolve, maxMs);
+      window.addEventListener("load", function () { clearTimeout(t); resolve(); });
+    });
   }
 
   // Punctuation only: ASCII symbols plus the common Unicode punctuation blocks.
   // Letters are deliberately NOT stripped, so non-English decks survive; accents
   // are folded (NFKD + drop combining marks) so "cafe" still matches "cafe" accented.
   var AV_PUNCT = /[!-\/:-@\[-`{-~\u00A1\u00BF\u2010-\u2027\u2030-\u205E\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20]+/g;
+  // A decimal point belongs to its number. While punctuation is stripped it is
+  // parked as this private-use character (AV_PUNCT does not match it), then put
+  // back. Before v39 it was stripped like any full stop, so "0.946" became the two
+  // words "0" and "946", and a spoken ".946" only half-matched it.
+  var AV_DOT = "\uE000";
+  // A string made only of dots and dashes - in any of the forms cards and the
+  // recognizer use for them - is Morse code.
+  var AV_MORSE_ONLY = /^[\s\/|.\u00B7\u2022\u2219\u22C5\u25CF_\-\u2010-\u2015\u2212\u25AC]+$/;
+  // Spell Morse out the way it is said, so "...-.-" on a card and "dot dot dot dash
+  // dot dash" from the recognizer agree. Before v39 both were stripped to NOTHING as
+  // punctuation, so a spoken "dot dot dot" that the recognizer wrote as "..." was
+  // thrown away before it could be matched at all.
+  function morseWords(s) {
+    if (!AV_MORSE_ONLY.test(s)) return s;
+    return s.replace(/[.\u00B7\u2022\u2219\u22C5\u25CF]/g, " dot ")
+            .replace(/[_\-\u2010-\u2015\u2212\u25AC]/g, " dash ");
+  }
+  // ".946", "0.946" and "0.9460" are the same number. More than one dot
+  // ("192.168.0.1", "1.2.3") is not a decimal, so it is left as it is.
+  function canonNum(m) {
+    if (m.split(".").length !== 2) return m;
+    var v = parseFloat(m);
+    return isNaN(v) ? m : String(v);
+  }
+  var AV_DIGIT_WORDS = {
+    zero: "0", oh: "0", one: "1", two: "2", three: "3", four: "4",
+    five: "5", six: "6", seven: "7", eight: "8", nine: "9"
+  };
+  function digitsOf(tok) {
+    if (/^\d+$/.test(tok)) return tok;
+    return AV_DIGIT_WORDS.hasOwnProperty(tok) ? AV_DIGIT_WORDS[tok] : null;
+  }
+  // "point nine four six" -> "0.946", "three point one four" -> "3.14", in case the
+  // recognizer writes a decimal out as words. It fires only on "point" followed by
+  // digits, so ordinary words are left alone: "the one ring" is not a number, and
+  // neither is "the point".
+  function spokenDecimals(s) {
+    if (s.indexOf("point") < 0) return s;
+    var t = s.split(" "), out = [], i, j;
+    for (i = 0; i < t.length; i++) {
+      if (t[i] !== "point" || i + 1 >= t.length || digitsOf(t[i + 1]) === null) { out.push(t[i]); continue; }
+      var frac = "", whole = "";
+      for (j = i + 1; j < t.length && digitsOf(t[j]) !== null; j++) frac += digitsOf(t[j]);
+      while (out.length && digitsOf(out[out.length - 1]) !== null) whole = digitsOf(out.pop()) + whole;
+      out.push(canonNum((whole || "0") + "." + frac));
+      i = j - 1;
+    }
+    return out.join(" ");
+  }
   function normalize(s) {
     s = String(s).toLowerCase();
     try { s = s.normalize("NFKD").replace(/[\u0300-\u036F]/g, ""); } catch (e) {}
-    return s.replace(AV_PUNCT, " ").replace(/\s+/g, " ").trim();
+    s = morseWords(s);
+    // "1,000" -> "1000": a thousands comma is part of the number too. A leading
+    // "0," is left alone, since "0,946" is a European decimal, not 946.
+    s = s.replace(/\b([1-9]\d{0,2})((?:,\d{3})+)\b/g, function (m, a, b) { return a + b.replace(/,/g, ""); });
+    s = s.replace(/\d*(?:\.\d+)+/g, function (m) { return canonNum(m).split(".").join(AV_DOT); });
+    s = s.replace(AV_PUNCT, " ").replace(/\s+/g, " ").trim();
+    return spokenDecimals(s).split(AV_DOT).join(".");
   }
   // Filler that carries no answer content, so "it's Bamako" and "Bamako" agree.
   // ("s" and "t" are here because normalize() turns "it's" into "it s".)
@@ -439,6 +539,17 @@
   // Coverage alone rejects a lone word lifted out of a long descriptive answer:
   // "Guinea" is 1 of 6 content words in "Flag similar to Guinea and red flipped
   // darker", i.e. 17%, nowhere near any sane threshold. No separate rule needed.
+  function isMorse(n) { return /^(dot|dash)( (dot|dash))*$/.test(n); }
+  // The dots and dashes in what was said, in order, ignoring filler around them
+  // ("it's dot dot dot"). Operators' "dit" and "dah" count too.
+  function morseSeq(n) {
+    var t = n.split(" "), out = [];
+    for (var i = 0; i < t.length; i++) {
+      var w = t[i] === "dit" ? "dot" : (t[i] === "dah" ? "dash" : t[i]);
+      if (w === "dot" || w === "dash") out.push(w);
+    }
+    return out.join(" ");
+  }
   function answerMatches(attempt, answerLines, coveragePct) {
     var a = normalize(attempt);
     if (!a || a.length < 2) return false;
@@ -449,6 +560,13 @@
       var ln = normalize(answerLines[i]);
       if (!ln) continue;
       if (ln === a) return true;                       // word-perfect
+      if (isMorse(ln)) {
+        // In Morse, order and count ARE the answer: "..." is S, "...." is H. The
+        // word-bag rules below would call those the same, so a Morse answer needs
+        // the exact sequence, with no partial credit.
+        if (morseSeq(a) === ln) return true;
+        continue;
+      }
       var lw = contentWords(answerLines[i]);
       if (!lw.length) continue;
       if (hasAll(aw, lw)) return true;                 // said the whole answer, plus filler
@@ -504,13 +622,17 @@
   // answer, and the longest one rejected purely for length - so the UI can say why
   // nothing happened instead of silently listening again.
   function answerAttempts(hyps, maxWords) {
-    var out = { attempts: [], tooLongText: "", tooLongWords: 0 };
+    // attempts: normalized, for matching. heard: exactly what the recognizer wrote,
+    // for showing - the normalized form hides the very punctuation a user may be
+    // trying to check ("you said: 946" for ".946" looked like a dropped point).
+    var out = { attempts: [], heard: [], tooLongText: "", tooLongWords: 0 };
     for (var i = 0; i < hyps.length; i++) {
       var norm = normalize(hyps[i]);
       if (!norm) continue;
-      var wc = norm.split(" ").length;
-      if (wc <= maxWords) out.attempts.push(norm);
-      else if (wc > out.tooLongWords) { out.tooLongWords = wc; out.tooLongText = norm; }
+      // A run of Morse is one answer however long it is: SOS is nine "words".
+      var wc = norm.replace(/\b(dot|dash)( (dot|dash))*\b/g, "m").split(" ").length;
+      if (wc <= maxWords) { out.attempts.push(norm); out.heard.push(String(hyps[i]).trim()); }
+      else if (wc > out.tooLongWords) { out.tooLongWords = wc; out.tooLongText = String(hyps[i]).trim(); }
     }
     return out;
   }
@@ -543,6 +665,10 @@
       lsSet("av_heard_recent", json);
       setCookie("av_heard", JSON.stringify(keep.slice(0, 16)));   // small, and it survives restarts
     } catch (e) {}
+  }
+  function readHeardRaw() {
+    try { var a = JSON.parse(lsGet("av_attempt_raw") || "[]"); if (isArr(a)) return a; } catch (e) {}
+    return [];
   }
   function readAttempts() {
     var raw = lsGet("av_attempt") || "";
@@ -683,8 +809,10 @@
                              : "Could not save \u2014 tap to try again";
     keepBtn.style.background = ok ? "#1b5e20" : "#8d6e63";
   }
-  function offerKeep(phrase) {
+  // phrase is what gets saved and matched; shown is what the user said, as heard.
+  function offerKeep(phrase, shown) {
     if (!phrase) return;
+    shown = shown || phrase;
     if (!keepBtn) {
       keepBtn = document.createElement("div");
       keepBtn.id = "av-keep";                      // av-* ids are never read aloud
@@ -696,7 +824,7 @@
       keepBtn.addEventListener("touchstart", function (e) { e.stopPropagation(); }, { passive: true });
       (document.body || document.documentElement).appendChild(keepBtn);
     }
-    keepBtn.textContent = "\u2713 I was right \u2014 remember \u201C" + phrase + "\u201D";
+    keepBtn.textContent = "\u2713 I was right \u2014 remember \u201C" + shown + "\u201D";
     keepBtn.style.background = "#2e7d32";
     keepBtn.style.display = "block";
     // Sit just above the "you said" readout, or the bar if that is hidden.
@@ -891,6 +1019,7 @@
           if (att.attempts.length) {
             noMatch = 0;
             lsSet("av_attempt", JSON.stringify(att.attempts));
+            lsSet("av_attempt_raw", JSON.stringify(att.heard));
             S("Checking your answer\u2026");
             api.ankiShowAnswer();
             return;
@@ -932,6 +1061,10 @@
         if (!resume) S("Reading\u2026 \u2014 tap to turn off");
         if (CFG.voiceTest) showHeard("Voice test on \u2014 say a word to see what's heard");
 
+        // Let a template's own show/hide script finish before reading what is shown.
+        await pageLoaded(1500);
+        if (dead()) return;
+
         var thinkMs;
         if (!onAnswer) {
           var qLines = extractLines(document.body);
@@ -941,6 +1074,7 @@
             thinkMs = 0;                        // already read; go straight to the mic
           } else {
             lsSet("av_attempt", "");            // clear any stale answer attempt
+            lsSet("av_attempt_raw", "");
             var qDone = lsGet("av_qdone") === "1";
             lsSet("av_qdone", "1");
             // The greeting leads, since it announces the session rather than
@@ -961,10 +1095,12 @@
             thinkMs = 0;                        // already read; go straight to the mic
           } else {
             var attempts = readAttempts();
-            lsSet("av_attempt", "");
+            var heardRaw = readHeardRaw();               // exactly what the recognizer wrote
+            if (heardRaw.length !== attempts.length) heardRaw = attempts;   // pre-v39 attempt
+            lsSet("av_attempt", ""); lsSet("av_attempt_raw", "");
             // The question side's readout died with the page reload, so "Answer not
             // recognized" would otherwise arrive with no clue what was misheard.
-            if (attempts.length) showBar("you said: " + attempts.join("   |   "), true);
+            if (attempts.length) showBar("you said: " + heardRaw.join("   |   "), true);
             // Phrases accepted for this note on an earlier review, stored as tags.
             var known = (CFG.detectAnswer && attempts.length) ? await acceptedAnswers(api) : [];
             if (dead()) return;
@@ -978,12 +1114,13 @@
 
             if (CFG.detectAnswer && attempts.length) {
               unmatched = attempts[0];                            // may be worth remembering
+              unmatchedShown = heardRaw[0];
               await speak("Answer not recognized.");              // attempted but no match
               if (dead()) return;
             }
             await speak(mainText);                                // read the answer
             if (dead()) return;
-            if (CFG.rememberAnswers && unmatched) offerKeep(unmatched);   // for button graders
+            if (CFG.rememberAnswers && unmatched) offerKeep(unmatched, unmatchedShown);   // for button graders
             return gradeCue();
           }
         }

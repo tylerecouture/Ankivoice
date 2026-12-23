@@ -106,6 +106,8 @@ async function boot(html, opts) {
   for (const [k, v] of Object.entries(opts.cookies || {})) {
     win.document.cookie = k + "=" + encodeURIComponent(v) + ";path=/";
   }
+  // lets a test stand in for the card template's own script, which runs first
+  if (opts.beforeEval) opts.beforeEval(win);
   win.eval(SRC);
   await wait(opts.settle == null ? 400 : opts.settle);
   return { win, state, doc: win.document };
@@ -222,7 +224,7 @@ const silence = () => JSON.stringify({ success: false, value: "No speech input" 
     ok("a too-long answer does not reveal", state.showAnswer === 0);
     ok("the readout is forced visible even with Voice test off", bar.style.display === "block");
     ok("it says the phrase was too long", bar.textContent.indexOf("too long for an answer") >= 0);
-    ok("it quotes what was heard", bar.textContent.indexOf("the half blood prince") >= 0);
+    ok("it quotes what was heard, verbatim", bar.textContent.indexOf("the Half Blood Prince") >= 0);
     ok("it names the limit", bar.textContent.indexOf("max 3") >= 0);
     ok("and it keeps listening", state.micStarts > before);
   }
@@ -292,6 +294,142 @@ const silence = () => JSON.stringify({ success: false, value: "No speech input" 
     await wait(200);
     ok("closing the panel does not re-read the card", state.spoken.length === spokenBefore);
     ok("closing the panel reopens the mic", state.micStarts >= 2);
+  }
+
+  // ---------- hidden text is not read aloud (v40) ----------
+  // Reported: templates that show one side's text and hide the other's - the
+  // usual front/reverse trick - had the HIDDEN text read aloud too.
+  const spokenOf = (state) => state.spoken.join(" ");
+  {
+    // the realistic case: Anki tags the card with its ordinal and CSS hides by it
+    const { state } = await boot(
+      "<style>.card1 .reverse-only, .card2 .front-only { display: none; }</style>" +
+      '<div class="card card2"><div class="front-only">SECRET front text</div>' +
+      '<div class="reverse-only">What is the capital of Mali?</div></div>');
+    ok("text a stylesheet hides is not read", spokenOf(state).indexOf("SECRET") < 0);
+    ok("...while the shown text is", spokenOf(state).indexOf("capital of Mali") >= 0);
+  }
+  {
+    const { state } = await boot('<div>Shown text</div><div style="display:none">SECRET</div><div hidden>SECRET</div>');
+    ok("display:none and the hidden attribute are not read", spokenOf(state).indexOf("SECRET") < 0);
+    ok("...and shown text still is", spokenOf(state).indexOf("Shown text") >= 0);
+  }
+  {
+    // visibility is inherited, but a child can turn itself back on
+    const { state } = await boot('<div style="visibility:hidden">SECRET' +
+      '<span style="visibility:visible">Peeking through</span></div><div>Shown text</div>');
+    ok("visibility:hidden text is not read", spokenOf(state).indexOf("SECRET") < 0);
+    ok("...but a visible child inside it is", spokenOf(state).indexOf("Peeking through") >= 0);
+  }
+  {
+    // a template script that hides text when the page finishes loading
+    const { state } = await boot('<div>Shown text</div><div id="x">SECRET</div>', {
+      beforeEval: (win) => win.addEventListener("load", () => {
+        win.document.getElementById("x").style.display = "none";
+      }),
+    });
+    ok("text a template script hides on load is not read", spokenOf(state).indexOf("SECRET") < 0);
+  }
+  {
+    // answer side: the other direction's text, hidden on the back, is not read
+    // and does not count as the answer
+    const back = "<style>.card1 .reverse-only, .card2 .front-only { display: none; }</style>" +
+      '<div class="card card1"><div>Capital of Mali?</div><hr id="answer">' +
+      '<div class="front-only">Bamako</div><div class="reverse-only">Timbuktu</div></div>';
+    const { state } = await boot(back, {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Capital of Mali?"]),
+                 av_attempt: JSON.stringify(["timbuktu"]), av_adone: "1" },
+    });
+    ok("the hidden reverse text is not read on the back", spokenOf(state).indexOf("Timbuktu") < 0);
+    ok("...the shown answer is", spokenOf(state).indexOf("Bamako") >= 0);
+    ok("...and saying the hidden text is not marked correct", state.spoken.indexOf("Correct.") < 0);
+  }
+  {
+    // the after-the-rule fallback used to copy the nodes, and a copy has no
+    // computed style - so hidden text there came back. It now walks the real ones.
+    // (Hidden by the card's class, as real templates do: jsdom still computes an
+    // inline style on a detached copy, which a browser doesn't, so an inline
+    // display:none here would pass even with the old copying code.)
+    const { state } = await boot("<style>.card2 .front-only { display: none; }</style>" +
+      '<div class="card card2"><div>Same</div><hr id="answer"><div class="front-only">SECRET</div><div>Same</div></div>', {
+      onAnswer: true,
+      storage: { av_qlines: JSON.stringify(["Same", "Same"]), av_adone: "1" },
+    });
+    ok("the after-the-rule fallback skips hidden text too", spokenOf(state).indexOf("SECRET") < 0);
+  }
+  {
+    // Chrome's checkVisibility() is used when present. jsdom has none, so stand in
+    // for it with the two behaviours that matter: false inside a closed <details>,
+    // and false for display:contents (no box of its own, children still shown).
+    const { state } = await boot(
+      '<div style="display:contents"><span>Through contents</span></div>' +
+      "<details><summary>Hint</summary><div>SECRET inside closed details</div></details>", {
+      beforeEval: (win) => {
+        win.Element.prototype.checkVisibility = function () {
+          if (win.getComputedStyle(this).display === "contents") return false;
+          return !(this.closest && this.closest("details:not([open]) > :not(summary)"));
+        };
+      },
+    });
+    ok("a display:contents wrapper does not hide its children", spokenOf(state).indexOf("Through contents") >= 0);
+    ok("text inside a closed <details> is not read", spokenOf(state).indexOf("SECRET") < 0);
+    ok("...but its summary is", spokenOf(state).indexOf("Hint") >= 0);
+  }
+
+  // ---------- punctuation that carries meaning (v39) ----------
+  {
+    // "dot dot dot" written by the recognizer as "..." used to normalize to
+    // nothing and be thrown away; now it counts as an answer attempt
+    const { win, state } = await boot("<div>Morse for S?</div>", { cfg: { detectAnswer: true } });
+    win.ankiSttResult(heard("..."));
+    await wait(80);
+    ok("an all-dots answer is no longer ignored", state.showAnswer === 1);
+    ok("it is stored as Morse words", JSON.parse(win.localStorage.getItem("av_attempt"))[0] === "dot dot dot");
+  }
+  {
+    const { state } = await boot('<div>Morse for SK?</div><hr id="answer"><div>...-.-</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Morse for SK?"]),
+                 av_attempt: JSON.stringify(["dot dot dot dash dot dash"]), av_adone: "1" },
+    });
+    await wait(400);
+    ok("a spoken Morse answer matches the card's dots and dashes", state.spoken.indexOf("Correct.") >= 0);
+  }
+  {
+    const { state } = await boot('<div>Morse for S?</div><hr id="answer"><div>....</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Morse for S?"]),
+                 av_attempt: JSON.stringify(["dot dot dot"]), av_adone: "1" },
+    });
+    await wait(400);
+    ok("S is not accepted for H", state.spoken.indexOf("Correct.") < 0);
+  }
+  {
+    // the answer side shows what the recognizer WROTE, not the normalized form
+    const { state, doc } = await boot('<div>Q?</div><hr id="answer"><div>0.95</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Q?"]), av_attempt: JSON.stringify(["0.946"]),
+                 av_attempt_raw: JSON.stringify([".946"]), av_adone: "1" },
+    });
+    await wait(400);
+    ok("'you said' keeps the decimal point as heard", doc.getElementById("av-heard").textContent === "you said: .946");
+    ok("and a different number is still wrong", state.spoken.indexOf("Correct.") < 0);
+  }
+  {
+    // the decimal round-trip through the question side: heard ".946", card says 0.946
+    const q = await boot("<div>Q?</div>", { cfg: { detectAnswer: true } });
+    q.win.ankiSttResult(heard(".946"));
+    await wait(80);
+    const stored = q.win.localStorage.getItem("av_attempt");
+    const raw = q.win.localStorage.getItem("av_attempt_raw");
+    const a = await boot('<div>Q?</div><hr id="answer"><div>0.946</div>', {
+      onAnswer: true, cfg: { detectAnswer: true },
+      storage: { av_qlines: JSON.stringify(["Q?"]), av_attempt: stored, av_attempt_raw: raw, av_adone: "1" },
+    });
+    await wait(400);
+    ok(".946 said, 0.946 on the card: Correct", a.state.spoken.indexOf("Correct.") >= 0);
+    ok("...and the readout shows .946", a.doc.getElementById("av-heard").textContent === "you said: .946");
   }
 
   // ---------- remembering an accepted answer (off unless asked for) ----------

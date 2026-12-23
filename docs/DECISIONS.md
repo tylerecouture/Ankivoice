@@ -172,6 +172,51 @@ verified by reading the AnkiDroid source (branch `v2.24.0`).
   `av_attempt` for matching; v31 also renders it (`you said: ...`) on arrival.
   That readout is forced visible even with Voice test off, because it exists to
   explain a message the user is hearing regardless.
+- **Read what is shown, not what is in the page.** Templates commonly carry
+  both sides' or both directions' text and hide the inapplicable part (Anki tags
+  the card container with `cardN`, so `.card2 .front-only { display: none; }` is
+  a standard trick). Until v40 `textWithBreaks` walked every text node and read
+  hidden text aloud, which on a front can give the answer away. `shownState()`
+  now asks the computed style: `display: none` skips the subtree;
+  `visibility: hidden/collapse` skips that element's own text but still walks its
+  children, since visibility is inherited and a child can override it.
+  `checkVisibility()` (Chrome 105+) is consulted too, because it sees what
+  computed style misses (the inside of a closed `<details>`) - but it returns
+  false for `display: contents`, which has no box yet renders its children, so
+  that case is excluded. Opacity, transparent colour and off-screen positioning
+  are deliberately NOT treated as hidden: a load-time fade or an
+  accessibility-only label would then silently vanish, and an AnkiDroid-side
+  fade over the whole card would make every card read as empty.
+- **Computed style needs the real node.** `hrLines()` used to clone the nodes
+  after `<hr id="answer">` into a detached div. A detached element has no
+  computed style in a browser, so everything in it reads as shown. It now walks
+  the live siblings. Testing trap: jsdom still computes an *inline* style on a
+  detached copy, so only a class-based rule (which needs the ancestor context the
+  copy has lost) catches a regression there.
+- **Let the template's script run first.** A template that hides text on
+  `window.onload` could race the reading phase, so the reading waits for
+  `pageLoaded()` (load, capped at 1.5 s). Even when `readyState` already says
+  "complete" it yields one more task, because in jsdom readyState flips before
+  the load handlers run, and reading in that gap read text about to be hidden.
+- **Not all punctuation is noise.** `normalize()` used to strip every symbol
+  before comparing, which destroyed two kinds of answer. A decimal point split
+  one number into two words ("0.946" -> "0", "946"); and text made only of dots
+  and dashes (Morse) became an empty string, so a spoken "dot dot dot" that the
+  recognizer wrote as "..." was discarded before matching, and a Morse answer on
+  the card was invisible. Now: a point between digits is kept (parked as the
+  private-use `AV_DOT` while the rest is stripped) and the number canonicalised,
+  "point" + digit words becomes a decimal, and an all-dot/dash string is spelled
+  out as "dot"/"dash" words. `normalize` must stay **idempotent**, because stored
+  attempts are normalized again on the answer side; the tests check this.
+- **Morse cannot go through the word bag.** The matcher treats an answer as a
+  set of content words, which ignores order and repetition: exactly what Morse
+  is made of ("..." is S, "...." is H). An answer line that is entirely
+  dots/dashes is matched by exact sequence instead (`isMorse`/`morseSeq`), with
+  no partial credit at any setting.
+- **Show what was heard, match what was normalized.** The "you said" readout and
+  the remember button used to show the normalized form, so the plugin's own
+  stripping looked like the recognizer's mistake. Attempts now carry the raw
+  text (`av_attempt_raw`) for display only.
 - **Forgive spellings, never edit distance.** The recognizer must commit to one
   spelling of what it heard (American for en-US, arbitrary for names), so a right
   answer can arrive spelled differently from the card ("billy elliott" for "Billy
